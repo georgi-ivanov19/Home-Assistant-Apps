@@ -16,6 +16,7 @@ A Home Assistant add-on that continuously captures an RTSP camera stream, splits
 3. If buffered segments exceed the configured storage limit (`max_segment_storage_mb`), the oldest unuploaded files are purged to prevent the disk from filling up.
 4. AWS credentials are obtained from the IoT Core credential provider endpoint using mutual TLS (device certificate + private key). They are refreshed automatically every ~50 minutes before expiry.
 5. If `ffmpeg` exits for any reason it is restarted automatically after a configurable delay.
+6. When the add-on is stopped, the segment being recorded is closed and uploaded first. This can take up to two minutes.
 
 ## Prerequisites
 
@@ -309,3 +310,4 @@ automation:
 ## Supported architectures
 
 - `aarch64` (Raspberry Pi 4/5 and similar)
+- `amd64` (Intel and AMD machines)
