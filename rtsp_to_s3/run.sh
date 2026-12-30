@@ -1,4 +1,4 @@
-#!/usr/bin/with-contenv bashio
+#!/usr/bin/env bashio
 set -e
 
 RTSP_BASE=$(bashio::config 'rtsp_url')
@@ -21,7 +21,7 @@ SEGMENT_DIR="/tmp/rtsp-segments"
 mkdir -p "$SEGMENT_DIR"
 
 fetch_credentials() {
-  curl -s \
+  curl -sS --fail --max-time 20 \
     --cert "$CERT_DIR/certificate.pem" \
     --key "$CERT_DIR/private.key" \
     --cacert "$CERT_DIR/root-ca.pem" \
@@ -30,7 +30,11 @@ fetch_credentials() {
 }
 
 export_credentials() {
-  CREDS=$(fetch_credentials)
+  local CREDS
+  if ! CREDS=$(fetch_credentials); then
+    echo "WARNING: Could not fetch AWS credentials, will retry"
+    return 1
+  fi
   export AWS_ACCESS_KEY_ID=$(echo "$CREDS" | python3 -c "import sys,json; print(json.load(sys.stdin)['credentials']['accessKeyId'])")
   export AWS_SECRET_ACCESS_KEY=$(echo "$CREDS" | python3 -c "import sys,json; print(json.load(sys.stdin)['credentials']['secretAccessKey'])")
   export AWS_SESSION_TOKEN=$(echo "$CREDS" | python3 -c "import sys,json; print(json.load(sys.stdin)['credentials']['sessionToken'])")
@@ -38,8 +42,18 @@ export_credentials() {
   echo "Credentials fetched, expire at $CRED_EXPIRY"
 }
 
+# ffmpeg includes the full camera URL in its messages
+redact_login() {
+  while IFS= read -r line; do
+    echo "${line//"$RTSP_USERNAME:$RTSP_PASSWORD@"/}"
+  done
+}
+
 start_ffmpeg() {
   ffmpeg \
+    -hide_banner \
+    -loglevel warning \
+    -nostdin \
     -f rtsp \
     -rtsp_transport tcp \
     -buffer_size 1024000 \
@@ -53,7 +67,7 @@ start_ffmpeg() {
     -segment_format mp4 \
     -reset_timestamps 1 \
     -strftime 1 \
-    "$SEGMENT_DIR/%Y%m%d_%H%M%S.mp4" 2>&1 &
+    "$SEGMENT_DIR/%Y%m%d_%H%M%S.mp4" > >(redact_login) 2>&1 &
   FFMPEG_PID=$!
   echo "Started ffmpeg with PID $FFMPEG_PID"
 }
@@ -91,14 +105,24 @@ upload_segments() {
     S3_KEY="$S3_PREFIX/$YEAR/$MONTH/$DAY/$HOUR/$FNAME.mp4"
     aws s3 cp "$f" "s3://$S3_BUCKET/$S3_KEY" \
       --region "$S3_REGION" \
+      --no-progress \
       && rm "$f" \
       && echo "Uploaded $S3_KEY"
   done
 }
 
-export_credentials
-LAST_REFRESH=$(date +%s)
+stop_recording() {
+  trap '' TERM INT
+  echo "Stopping, uploading the last segment"
+  kill -TERM "$FFMPEG_PID" 2>/dev/null || true
+  wait "$FFMPEG_PID" || true
+  upload_segments
+  exit 0
+}
+
+LAST_REFRESH=0
 start_ffmpeg
+trap stop_recording TERM INT
 
 while true; do
   if ! kill -0 "$FFMPEG_PID" 2>/dev/null; then
@@ -109,11 +133,16 @@ while true; do
 
   NOW=$(date +%s)
   if (( NOW - LAST_REFRESH > 3000 )); then
-    export_credentials
-    LAST_REFRESH=$NOW
+    if export_credentials; then
+      LAST_REFRESH=$NOW
+    fi
   fi
 
   purge_oldest_segments
-  upload_segments
-  sleep 10
+  if [ -n "${AWS_SESSION_TOKEN:-}" ]; then
+    upload_segments
+  fi
+  # A background sleep lets a stop interrupt it
+  sleep 10 &
+  wait $! || true
 done

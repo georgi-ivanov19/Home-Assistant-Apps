@@ -2,7 +2,7 @@ name: "RTSP to S3"
 description: "Capture an RTSP camera stream and upload segments to S3 via AWS IoT credentials. Tested with a Tapo C230."
 version: "1.0.1"
 slug: "rtsp_to_s3"
-init: false
+init: true
 arch:
   - aarch64
   - amd64

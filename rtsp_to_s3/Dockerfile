@@ -9,10 +9,9 @@ RUN apk add --no-cache \
     py3-pip \
     && pip3 install --no-cache-dir awscli --break-system-packages
 
-# Leaves time to upload the last segment before s6 kills run.sh
-ENV S6_KILL_GRACETIME=110000
-
 COPY run.sh /run.sh
 RUN chmod +x /run.sh
 
+# Runs without s6, which always waits out its full grace period on stop
+ENTRYPOINT []
 CMD ["/run.sh"]
